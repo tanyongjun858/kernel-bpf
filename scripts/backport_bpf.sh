@@ -58,7 +58,9 @@ else
     for p in "$PATCH_DIR"/clone3/*.patch; do
       [ -f "$p" ] || continue
       log "apply $(basename "$p")"
-      git apply --3way "$p" || git apply "$p" || warn "apply 失败: $(basename "$p")"
+      # 不用 --3way：Actions 用 fetch-depth:1 浅克隆，没有 blob 会报
+      #   "repository lacks the necessary blob to perform 3-way merge"
+      git apply "$p" || warn "apply 失败: $(basename "$p")"
     done
     ok "clone3 patch 应用完成"
   else

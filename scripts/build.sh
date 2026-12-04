@@ -296,6 +296,31 @@ if [ "$ENABLE_BPF" = "yes" ]; then
     warn "BPF 回合未完全成功 (不影响 A14 档; A16/A17 需要它)"
     warn "继续构建 -- 产出的内核可用于 ColorOS 14 / OneUI 6 / OriginOS 4"
   fi
+  # ★ 补丁集来自 4.14.357 树，混入了 5.x API，直接编译会报一批 error。
+  #   这里做「5.x -> 4.14」的降级修复（幂等）：
+  #     __vmalloc 少参数 / SHA1_* 宏名 / sha1_* 函数名 / xdp_bulk_tx
+  #     ksym_lnode|ksym_tnode / bpf_jit_blinding_enabled 无参
+  #     bpf_array owner 字段 / bpf_prog_array.progs[] / bpf_prog_inc 返回值
+  #     cgroup_bpf_attach|detach 签名 / sys_ftruncate 类型
+  log "应用 4.14 兼容修复 (ci_fixes.py)"
+  if python3 "$SCRIPTS_DIR/ci_fixes.py" "$KERNEL_DIR"; then
+    ok "4.14 兼容修复完成"
+  else
+    die "4.14 兼容修复失败 —— 编译一定过不了"
+  fi
+  # ★ BTF 接线：把 add_btf.py 移植的 gen_btf 接进 link-vmlinux.sh
+  #   A16/A17 的 bpfloader 要 btf_vmlinux，缺了就是无网络/SystemUI 崩溃循环。
+  #   必须在 BPF backport 之后做（btf.c 才刚被 patch 进来）。
+  if [ -f "$SCRIPTS_DIR/add_btf.py" ]; then
+    log "接线 BTF (add_btf.py)"
+    if python3 "$SCRIPTS_DIR/add_btf.py" "$KERNEL_DIR"; then
+      ok "BTF 接线完成"
+    else
+      die "BTF 接线失败 —— A16/A17 会炸 bpfloader"
+    fi
+  else
+    warn "找不到 add_btf.py，BTF 不会生成"
+  fi
   # BPF 需要这些内核选项
   # config 稍后统一设置 (此时 .config 尚未生成)
   ok "BPF 源码回合完成, config 稍后统一设置"
