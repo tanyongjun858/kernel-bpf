@@ -227,6 +227,45 @@ struct bpf_raw_event_map {
         print("  [--] syscall.c: 无需修改")
 
 # ─────────────────────────────────────────────────────────────
+# 8. 补 asm-generic/error-injection.h
+#    补丁带了 include/linux/error-injection.h，但它依赖的
+#    include/asm-generic/error-injection.h 没跟来（4.14 树里完全没有
+#    error injection 机制，那是 4.16+ 才有的）。
+#    verifier.c 调用了 within_error_injection_list()，所以必须补上。
+# ─────────────────────────────────────────────────────────────
+print("[8] asm-generic/error-injection.h")
+EI_PATH = "include/asm-generic/error-injection.h"
+ei = os.path.join(K, EI_PATH)
+if os.path.isfile(ei):
+    print("  [--] 已存在")
+else:
+    d = os.path.dirname(ei)
+    if not os.path.isdir(d):
+        os.makedirs(d, exist_ok=True)
+    content = """/* SPDX-License-Identifier: GPL-2.0 */
+#ifndef _ASM_GENERIC_ERROR_INJECTION_H
+#define _ASM_GENERIC_ERROR_INJECTION_H
+
+/*
+ * Error injection types (see include/linux/error-injection.h).
+ * Ported from upstream 4.16+ for the 4.14 BPF backport.
+ */
+enum {
+\tEI_ETYPE_NONE,\t\t/* Dummy value for undecorated functions */
+\tEI_ETYPE_NULL,\t\t/* Function returns NULL on error */
+\tEI_ETYPE_ERRNO,\t\t/* Function returns -ERRNO on error */
+\tEI_ETYPE_ERRNO_NULL,\t/* Function returns -ERRNO or NULL */
+\tEI_ETYPE_TRUE,\t\t/* Function returns true on error */
+};
+
+#endif /* _ASM_GENERIC_ERROR_INJECTION_H */
+"""
+    with open(ei, "w", encoding="utf-8", newline="\n") as f:
+        f.write(content)
+    CHANGED.append(EI_PATH)
+    print("  [ok] 已创建 %s" % EI_PATH)
+
+# ─────────────────────────────────────────────────────────────
 # 汇总
 # ─────────────────────────────────────────────────────────────
 print()
