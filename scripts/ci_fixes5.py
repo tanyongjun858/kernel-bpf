@@ -318,38 +318,47 @@ def _secH():
 # I. icsk_delack_max / icsk_rto_min（ci_fixes4 用的锚点可能不对）
 # ─────────────────────────────────────────────────────────────
 def _secI():
-    print("[I] inet_connection_sock 字段（重试）")
+    print("[I] inet_connection_sock 字段（精确锚点）")
     IS = "include/net/inet_connection_sock.h"
     s = rd(IS)
     if s is None:
         print("  [--] 无 inet_connection_sock.h")
         return
 
-    added = []
-    if "icsk_delack_max" not in s:
-        # 找任意 icsk_delack 相关行
-        m = re.search(r"(\n[^\n]*icsk_delack[^\n]*\n)", s)
-        if m:
-            s = s[:m.end()] + "\t__u32\t\t\ticsk_delack_max;\t/* kernel-bpf (5.x) */\n" + s[m.end():]
-            added.append("delack_max")
-        else:
-            # 退路：插到 struct 的第一个成员后
-            m2 = re.search(r"(struct inet_connection_sock \{\n)", s)
-            if m2:
-                s = s[:m2.end()] + "\t__u32\t\t\ticsk_delack_max;\t/* kernel-bpf (5.x) */\n" + s[m2.end():]
-                added.append("delack_max(退路)")
+    # ★ 教训: 不能用 "含 icsk_delack 的行" 做锚点 —— 文件顶部的
+    #   /** @icsk_delack_max ... */ 注释会先命中，导致字段被插进注释里，
+    #   注释提前闭合后所有 "* @xxx" 行都变成代码 -> stray '@' (596 条连锁)。
+    #   必须锚定真实的成员声明行（带分号、带 __u32 等类型）。
 
+    added = []
+
+    # icsk_delack_max: 紧跟在 icsk_delack_timer 成员之后
+    if "icsk_delack_max" not in s:
+        m = re.search(r"(\n\s*struct timer_list\s+icsk_delack_timer;\n)", s)
+        if m:
+            s = (s[:m.end()]
+                 + "\t__u32\t\t\t  icsk_delack_max;\t/* kernel-bpf (5.x) */\n"
+                 + s[m.end():])
+            added.append("icsk_delack_max")
+        else:
+            print("  [!!] 找不到 icsk_delack_timer 成员声明")
+
+    # icsk_rto_min: 紧跟 __u32 icsk_rto; 成员之后
     if "icsk_rto_min" not in s:
-        m = re.search(r"(\n[^\n]*icsk_rto[^\n]*\n)", s)
-        if m and "icsk_rto_min" not in m.group(0):
-            s = s[:m.end()] + "\t__u32\t\t\ticsk_rto_min;\t/* kernel-bpf (5.x) */\n" + s[m.end():]
-            added.append("rto_min")
+        m = re.search(r"(\n\s*__u32\s+icsk_rto;\n)", s)
+        if m:
+            s = (s[:m.end()]
+                 + "\t__u32\t\t\t  icsk_rto_min;\t/* kernel-bpf (5.x) */\n"
+                 + s[m.end():])
+            added.append("icsk_rto_min")
+        else:
+            print("  [!!] 找不到 icsk_rto 成员声明")
 
     if added:
         wr(IS, s)
         print("  [ok] inet_connection_sock.h: 加 %s" % ",".join(added))
     else:
-        print("  [--] 已存在或找不到锚点")
+        print("  [--] 已存在或锚点未命中")
 
 
 # ─────────────────────────────────────────────────────────────
