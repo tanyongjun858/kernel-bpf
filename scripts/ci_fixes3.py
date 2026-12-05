@@ -89,8 +89,13 @@ def _sec1():
 #ifndef __NETNS_BPF_H__
 #define __NETNS_BPF_H__
 
-#include <linux/bpf.h>
-#include <linux/rculist.h>
+/* 注意: 这里不能 include <linux/bpf.h> —— net_namespace.h 在 netdevice.h
+ * 的包含链上，而 bpf.h 会反向依赖，形成循环。
+ * 用前向声明 + 指针，只依赖 mutex（已由 net_namespace.h 引入）。 */
+struct bpf_prog_array;
+struct bpf_prog;
+struct bpf_link;
+struct mutex;
 
 /* Attachment types supported on a network namespace (5.x) */
 enum netns_bpf_attach_type {
@@ -169,6 +174,44 @@ extern int netns_bpf_link_create(const union bpf_attr *attr);
             MISS.append("pre_exit")
     else:
         print("  [--] 已有 pre_exit")
+
+    # A3b. net_namespace.c 需要完整的 enum 定义。头文件里只有前向声明，
+    #      这里给 .c 补一份本地副本（不改头文件，避免循环依赖）。
+    NN0 = "kernel/bpf/net_namespace.c"
+    t0 = rd(NN0)
+    if t0 and "NETNS_BPF_FLOW_DISSECTOR" in t0 and "enum netns_bpf_attach_type {" not in t0:
+        # 在第一个 #include 之后插入完整定义
+        comple = """
+/* kernel-bpf backport: 完整定义放这里，头文件只有前向声明（避免循环依赖） */
+#ifndef NETNS_BPF_ATTACH_TYPE_DEFINED
+#define NETNS_BPF_ATTACH_TYPE_DEFINED
+enum netns_bpf_attach_type {
+	NETNS_BPF_INVALID = -1,
+	NETNS_BPF_FLOW_DISSECTOR = 0,
+	NETNS_BPF_SK_LOOKUP,
+	MAX_NETNS_BPF_ATTACH_TYPE
+};
+#endif
+"""
+        m = re.search(r"(#include <[^>]+>\n)", t0)
+        if m:
+            t0 = t0[:m.end()] + comple + t0[m.end():]
+            wr(NN0, t0)
+            print("  [ok] net_namespace.c: 补完整 enum 定义")
+
+    # A3c. static_assert -> BUILD_BUG_ON（4.14 没有 static_assert）
+    for f in ["net/core/filter.c", "kernel/bpf/net_namespace.c"]:
+        t = rd(f)
+        if t and "static_assert(" in t:
+            t2 = re.sub(r"static_assert\((.*?),\s*(\"[^\"]*\")\);",
+                        r"BUILD_BUG_ON(!(\1));", t)
+            if t2 != t:
+                if "#include <linux/build_bug.h>" not in t2:
+                    m = re.search(r"(#include <[^>]+>\n)", t2)
+                    if m:
+                        t2 = t2[:m.end()] + "#include <linux/build_bug.h>\n" + t2[m.end():]
+                wr(f, t2)
+                print("  [ok] %s: static_assert -> BUILD_BUG_ON" % f)
 
     # A4. net_namespace.c: hlist/其他 5.x 差异
     NN = "kernel/bpf/net_namespace.c"

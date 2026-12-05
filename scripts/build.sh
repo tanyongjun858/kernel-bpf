@@ -331,6 +331,16 @@ if [ "$ENABLE_BPF" = "yes" ]; then
     fi
   fi
 
+  # ★ 第四轮：static_assert / filter.c xdp.h / ndo_get_peer_dev 等
+  if [ -f "$SCRIPTS_DIR/ci_fixes4.py" ]; then
+    log "应用第四轮 4.14 兼容修复 (ci_fixes4.py)"
+    if python3 "$SCRIPTS_DIR/ci_fixes4.py" "$KERNEL_DIR"; then
+      ok "第四轮 4.14 兼容修复完成"
+    else
+      warn "第四轮修复有未命中项（继续）"
+    fi
+  fi
+
   # ★ BTF 接线：把 add_btf.py 移植的 gen_btf 接进 link-vmlinux.sh
   #   A16/A17 的 bpfloader 要 btf_vmlinux，缺了就是无网络/SystemUI 崩溃循环。
   #   必须在 BPF backport 之后做（btf.c 才刚被 patch 进来）。
