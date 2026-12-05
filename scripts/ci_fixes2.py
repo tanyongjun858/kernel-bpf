@@ -566,6 +566,46 @@ def _sec9():
     else:
         print("  [--] 无 free_inode 引用")
 
+def _sec10():
+    """helpers.c: atomic_cond_read_relaxed 在 4.14 不存在"""
+    print("[13] helpers.c: atomic_cond_read_relaxed")
+    HELPER = "kernel/bpf/helpers.c"
+    s_h = rd(HELPER)
+    if s_h is None:
+        print("  [--] 无 helpers.c")
+        return
+    if "atomic_cond_read_relaxed" not in s_h:
+        print("  [--] 已处理")
+        return
+    # 4.14 没有 atomic_cond_read_* 系列宏（5.x 才有，VAL 是其内部变量）。
+    # 等价语义：自旋等待 atomic_read(l) == 0。
+    old = ("\tdo {\n"
+           "\t\tatomic_cond_read_relaxed(l, !VAL);\n"
+           "\t} while (atomic_xchg(l, 1));")
+    new = ("\twhile (atomic_read(l) != 0)\n"
+           "\t\tcpu_relax();\n"
+           "\twhile (atomic_xchg(l, 1)) {\n"
+           "\t\twhile (atomic_read(l) != 0)\n"
+           "\t\t\tcpu_relax();\n"
+           "\t}")
+    if old in s_h:
+        s_h = s_h.replace(old, new, 1)
+        wr(HELPER, s_h)
+        print("  [ok] helpers.c: 换成 atomic_read 自旋等待")
+    else:
+        # 退路：全局替换该调用
+        s_h2 = s_h.replace("atomic_cond_read_relaxed(l, !VAL)",
+                           "({\n\t\tint __v;\n\t\twhile ((__v = atomic_read(l)) != 0)\n"
+                           "\t\t\tcpu_relax();\n\t\t__v;\n\t})")
+        if s_h2 != s_h:
+            wr(HELPER, s_h2)
+            print("  [ok] helpers.c: 替换(退路)")
+        else:
+            print("  !! 找不到锚点", file=sys.stderr)
+            MISS.append("atomic_cond_read")
+
+
+
 _section('sec1', _sec1)
 _section('sec2', _sec2)
 _section('sec3', _sec3)
@@ -575,6 +615,7 @@ _section('sec6', _sec6)
 _section('sec7', _sec7)
 _section('sec8', _sec8)
 _section('sec9', _sec9)
+_section('sec10', _sec10)
 
 # ─────────────────────────────────────────────────────────────
 # 汇总
