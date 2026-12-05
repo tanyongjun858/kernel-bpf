@@ -753,11 +753,22 @@ if [ "$PROBE" != "$EXPECT_RELEASE" ]; then
 fi
 ok "版本串预检通过 ✓ ($PROBE)"
 
+# ★ 用 -k (keep going)：一次收集全部编译错误，而不是遇到第一个就停。
+#   否则每轮 CI 只能暴露 1 个错误，20 分钟才推进一步。
+BUILD_LOG="$REPO_DIR/build-make.log"
 make O="$OUT" ARCH=arm64 CROSS_COMPILE="$CROSS_COMPILE" \
      CFLAGS_KERNEL="$EXTRA_CFLAGS" \
      CC="$CC" LD="$LD" HOSTCC="$HOSTCC" \
      LLVM_IAS="$LLVM_IAS" LOCALVERSION="$LOCALVERSION" \
-     -j"$(nproc)" Image.gz-dtb Image.gz || die "编译失败"
+     -k -j"$(nproc)" Image.gz-dtb Image.gz > "$BUILD_LOG" 2>&1 || MAKE_RC=$?
+MAKE_RC=${MAKE_RC:-0}
+
+if [ "$MAKE_RC" -ne 0 ]; then
+  # 从日志里剥离 ANSI 颜色后提取所有真实编译错误
+  "$SCRIPTS_DIR/strip_and_report.py" "$BUILD_LOG" 2>/dev/null || true
+  die "编译失败 (make rc=$MAKE_RC)"
+fi
+ok "编译成功 (make rc=0)"
 
 cd "$REPO_DIR"
 ok "编译完成"
