@@ -295,6 +295,7 @@ def _sec5():
     # ─────────────────────────────────────────────────────────────
 
 def _sec6():
+    import re
     print("[9] tnum 5.x API + U32_MIN")
 
     TH = "include/linux/tnum.h"
@@ -304,15 +305,15 @@ def _sec6():
         MISS.append(TH)
     else:
         need = []
-        if "tnum_subreg(struct tnum" not in s_h:
+        if not re.search(r"\btnum_subreg\s*\(struct tnum", s_h):
             need.append("subreg")
-        if "tnum_clear_subreg(struct tnum" not in s_h:
+        if not re.search(r"\btnum_clear_subreg\s*\(", s_h):
             need.append("clear_subreg")
-        if "tnum_const_subreg(struct tnum" not in s_h:
+        if not re.search(r"\btnum_const_subreg\s*\(", s_h):
             need.append("const_subreg")
-        if "tnum_subreg_is_const(struct tnum" not in s_h:
+        if not re.search(r"\btnum_subreg_is_const\s*\(", s_h):
             need.append("subreg_is_const")
-        if "tnum_arshift(struct tnum" not in s_h:
+        if not re.search(r"\btnum_arshift\s*\(", s_h):
             need.append("arshift")
 
         if need:
@@ -383,7 +384,7 @@ def _sec6():
     	return tnum_or(tnum_clear_subreg(a), tnum_const(value));
     }
     """
-        if "tnum_arshift(struct tnum a, u8 shift, u8 insn_bitness)" not in s_c:
+        if not re.search(r"\btnum_arshift\s*\(", s_c):
             impls += """
     /* Arithmetic shift right by @shift bits.
      * @insn_bitness is 32 or 64 and selects the sign bit position. */
