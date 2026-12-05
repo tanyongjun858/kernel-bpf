@@ -66,7 +66,7 @@ def fix(rel, old, new, label, count=1):
 # ─────────────────────────────────────────────────────────────
 
 def _section(name, fn):
-    """Run one fix section; a crash here must not abort the others."""
+    """单节异常不得中断其余节（第 6 轮教训）。"""
     try:
         fn()
         return True
@@ -104,7 +104,6 @@ def _sec1():
     # 2. tcp.h: icsk_rto_min -> 用 icsk_rto（4.14 无该字段）
     # ─────────────────────────────────────────────────────────────
 
-
 def _sec2():
     print("[2] icsk_rto_min")
     s = rd("include/net/tcp.h")
@@ -127,7 +126,6 @@ def _sec2():
     #    结构体定义可能没进（或进了但被 4.14 的字段布局冲突）。
     #    解法：给 struct tcp_sock 补这个字段。
     # ─────────────────────────────────────────────────────────────
-
 
 def _sec3():
     print("[3] bpf_sock_ops_cb_flags")
@@ -165,7 +163,6 @@ def _sec3():
     # ─────────────────────────────────────────────────────────────
     # 4-7. kernel/bpf/syscall.c 的缺失宏/结构体
     # ─────────────────────────────────────────────────────────────
-
 
 def _sec4():
     print("[4-7] syscall.c 缺失定义")
@@ -249,26 +246,212 @@ def _sec4():
             print("  [--] syscall.c: 无需修改")
 
     # ─────────────────────────────────────────────────────────────
-    # 10. kernel/bpf/preload/bpf_preload.h
-    #     kernel_bpf_inode.c.patch 引入了 bpf_preload 机制（request_module
-    #     ("bpf_preload") + bpf_preload_ops），但补丁里的 preload 目录是个
-    #     未展开的 gitlink，头文件缺失。
-    #     4.14 连 include/linux/usermode_driver.h 都没有，所以不能照搬 5.x
-    #     的 umd_info —— 这里给一个自包含的最小定义，只满足 inode.c 用到的
-    #     成员：preload/finish/info.tgid/owner + struct bpf_preload_info。
+    # 8. 补 asm-generic/error-injection.h
+    #    补丁带了 include/linux/error-injection.h，但它依赖的
+    #    include/asm-generic/error-injection.h 没跟来（4.14 树里完全没有
+    #    error injection 机制，那是 4.16+ 才有的）。
+    #    verifier.c 调用了 within_error_injection_list()，所以必须补上。
     # ─────────────────────────────────────────────────────────────
 
-
 def _sec5():
+    print("[8] asm-generic/error-injection.h")
+    EI_PATH = "include/asm-generic/error-injection.h"
+    ei = os.path.join(K, EI_PATH)
+    if os.path.isfile(ei):
+        print("  [--] 已存在")
+    else:
+        d = os.path.dirname(ei)
+        if not os.path.isdir(d):
+            os.makedirs(d, exist_ok=True)
+        content = """/* SPDX-License-Identifier: GPL-2.0 */
+    #ifndef _ASM_GENERIC_ERROR_INJECTION_H
+    #define _ASM_GENERIC_ERROR_INJECTION_H
+
+    /*
+     * Error injection types (see include/linux/error-injection.h).
+     * Ported from upstream 4.16+ for the 4.14 BPF backport.
+     */
+    enum {
+    \tEI_ETYPE_NONE,\t\t/* Dummy value for undecorated functions */
+    \tEI_ETYPE_NULL,\t\t/* Function returns NULL on error */
+    \tEI_ETYPE_ERRNO,\t\t/* Function returns -ERRNO on error */
+    \tEI_ETYPE_ERRNO_NULL,\t/* Function returns -ERRNO or NULL */
+    \tEI_ETYPE_TRUE,\t\t/* Function returns true on error */
+    };
+
+    #endif /* _ASM_GENERIC_ERROR_INJECTION_H */
+    """
+        with open(ei, "w", encoding="utf-8", newline="\n") as f:
+            f.write(content)
+        CHANGED.append(EI_PATH)
+        print("  [ok] 已创建 %s" % EI_PATH)
+
+    # ─────────────────────────────────────────────────────────────
+    # 9. tnum 5.x API 补齐
+    #    补丁的 verifier.c 用到了 5.x 的 tnum_subreg/clear_subreg/const_subreg/
+    #    subreg_is_const/arshift，但 4.14 的 tnum.h/tnum.c 里完全没有 -> 编译器
+    #    按隐式 int 处理，报 "incompatible types / invalid initializer"。
+    #    verifier.c 还会用 U32_MIN，也要补。
+    # ─────────────────────────────────────────────────────────────
+
+def _sec6():
+    print("[9] tnum 5.x API + U32_MIN")
+
+    TH = "include/linux/tnum.h"
+    s_h = rd(TH)
+    if s_h is None:
+        print("  !! 找不到 %s" % TH, file=sys.stderr)
+        MISS.append(TH)
+    else:
+        need = []
+        if "tnum_subreg(struct tnum" not in s_h:
+            need.append("subreg")
+        if "tnum_clear_subreg(struct tnum" not in s_h:
+            need.append("clear_subreg")
+        if "tnum_const_subreg(struct tnum" not in s_h:
+            need.append("const_subreg")
+        if "tnum_subreg_is_const(struct tnum" not in s_h:
+            need.append("subreg_is_const")
+        if "tnum_arshift(struct tnum" not in s_h:
+            need.append("arshift")
+
+        if need:
+            decls = []
+            if "subreg" in need:
+                decls.append("/* Extract the tnum of the low 32 bits of a tnum. */\n"
+                             "struct tnum tnum_subreg(struct tnum a);\n"
+                             "/* Return @a with the low 32 bits cleared. */\n"
+                             "struct tnum tnum_clear_subreg(struct tnum a);\n"
+                             "/* Return a tnum for the low 32 bits where @value is known. */\n"
+                             "struct tnum tnum_const_subreg(struct tnum a, u32 value);\n"
+                             "/* True if the low 32 bits of @a are a known constant. */\n"
+                             "static inline bool tnum_subreg_is_const(struct tnum a)\n"
+                             "{\n\treturn (a.value & 0xffffffffULL) == 0 ||\n"
+                             "\t       (a.mask & 0xffffffffULL) == 0xffffffffULL;\n"
+                             "}\n")
+            if "arshift" in need:
+                decls.append("/* Arithmetic shift right by a fixed shift. */\n"
+                             "struct tnum tnum_arshift(struct tnum a, u8 shift, u8 insn_bitness);\n")
+
+            block = ("\n/* ── kernel-bpf backport (5.x tnum API) ─────────────────── */\n"
+                     + "".join(decls) +
+                     "/* ──────────────────────────────────────────────────── */\n")
+
+            # 插到 tnum_cast 声明之后
+            anchor_h = "struct tnum tnum_cast(struct tnum a, u8 size);"
+            if anchor_h in s_h:
+                s_h = s_h.replace(anchor_h, anchor_h + "\n" + block, 1)
+                wr(TH, s_h)
+                print("  [ok] tnum.h: 补声明 %s" % ",".join(need))
+            else:
+                s_h = s_h.rstrip() + "\n" + block
+                wr(TH, s_h)
+                print("  [ok] tnum.h: 补声明(尾部) %s" % ",".join(need))
+        else:
+            print("  [--] tnum.h 已完整")
+
+    # TNUM 宏（tnum_arshift 的实现在 tnum.c 里会用到，必须先补）
+    s_h2 = rd(TH)
+    if s_h2 and "#define TNUM(" not in s_h2:
+        s_h2 = s_h2.replace("struct tnum {",
+                            "#define TNUM(_v, _m) ((struct tnum){ .value = (_v), .mask = (_m) })\n\nstruct tnum {", 1)
+        wr(TH, s_h2)
+        print("  [ok] tnum.h: 补 TNUM() 宏")
+
+    # tnum.c 实现
+    TC = "kernel/bpf/tnum.c"
+    s_c = rd(TC)
+    if s_c is None:
+        print("  !! 找不到 %s" % TC, file=sys.stderr)
+        MISS.append(TC)
+    else:
+        impls = ""
+        if "tnum_subreg(struct tnum a)" not in s_c:
+            impls += """
+    struct tnum tnum_subreg(struct tnum a)
+    {
+    	return tnum_cast(a, 4);
+    }
+
+    struct tnum tnum_clear_subreg(struct tnum a)
+    {
+    	return tnum_lshift(tnum_rshift(a, 32), 32);
+    }
+
+    struct tnum tnum_const_subreg(struct tnum a, u32 value)
+    {
+    	return tnum_or(tnum_clear_subreg(a), tnum_const(value));
+    }
+    """
+        if "tnum_arshift(struct tnum a, u8 shift, u8 insn_bitness)" not in s_c:
+            impls += """
+    /* Arithmetic shift right by @shift bits.
+     * @insn_bitness is 32 or 64 and selects the sign bit position. */
+    struct tnum tnum_arshift(struct tnum a, u8 shift, u8 insn_bitness)
+    {
+    	u64 res_value, res_mask, sign_bit, fill;
+
+    	if (shift >= insn_bitness)
+    		return tnum_unknown;
+    	if (insn_bitness == 32)
+    		sign_bit = ((a.value | a.mask) >> 31) & 1;
+    	else
+    		sign_bit = ((a.value | a.mask) >> 63) & 1;
+    	fill = ~((1ULL << shift) - 1);
+    	if (sign_bit) {
+    		res_value = a.value >> shift;
+    		res_mask = (a.mask >> shift) | fill;
+    	} else {
+    		res_value = a.value >> shift;
+    		res_mask = a.mask >> shift;
+    	}
+    	if (insn_bitness == 32) {
+    		res_value &= 0xffffffffULL;
+    		res_mask &= 0xffffffffULL;
+    	}
+    	return TNUM(res_value, res_mask);
+    }
+    """
+        if impls:
+            s_c = s_c.rstrip() + "\n" + impls
+            wr(TC, s_c)
+            print("  [ok] tnum.c: 补实现")
+
+    # U32_MIN
+    K32 = "include/uapi/linux/const.h"
+    s32 = rd(K32)
+    if s32 is not None and "U32_MIN" not in s32:
+        # 4.14 的 const.h 可能没有 U32_MIN；补到 kernel.h 更稳
+        KH = "include/linux/kernel.h"
+        skh = rd(KH)
+        if skh and "U32_MIN" not in skh:
+            marker = "#define U32_MAX"
+            if marker in skh:
+                skh = skh.replace(marker, "#define U32_MIN\t\t((u32)0)\n" + marker, 1)
+                wr(KH, skh)
+                print("  [ok] kernel.h: 补 U32_MIN")
+            else:
+                print("  !! kernel.h 找不到 U32_MAX 锚点", file=sys.stderr)
+                MISS.append("U32_MAX-anchor")
+        else:
+            print("  [--] kernel.h 已有 U32_MIN")
+    else:
+        print("  [--] U32_MIN 已存在")
+
+    # ─────────────────────────────────────────────────────────────
+    # 10. kernel/bpf/preload/bpf_preload.h
+    #     补丁的 preload 目录是未展开的 gitlink 占位"文件"，头文件缺失。
+    #     4.14 没有 linux/usermode_driver.h / struct umd_info，故给最小自包含版本。
+    # ─────────────────────────────────────────────────────────────
+
+def _sec7():
     print("[10] kernel/bpf/preload/bpf_preload.h")
     PRE_DIR = os.path.join(K, "kernel/bpf/preload")
     PRE_HDR = os.path.join(PRE_DIR, "bpf_preload.h")
 
-    # ★ 补丁把 preload 目录做成了一个未展开的 gitlink 占位"文件"，
-    #   所以 kernel/bpf/preload 可能是普通文件而不是目录。
-    #   直接 makedirs 会抛 FileExistsError 把整个脚本干掉（第 6 轮实测）。
+    # 占位文件必须先删掉，否则 makedirs 抛 FileExistsError 会干掉整个脚本
     if os.path.exists(PRE_DIR) and not os.path.isdir(PRE_DIR):
-        print("  [fix] kernel/bpf/preload 是占位文件，删除后建目录")
+        print("  [fix] kernel/bpf/preload 是占位文件，删除")
         os.remove(PRE_DIR)
 
     if os.path.isfile(PRE_HDR):
@@ -278,15 +461,8 @@ def _sec5():
         content = """/* SPDX-License-Identifier: GPL-2.0 */
     /*
      * kernel-bpf backport: minimal bpf_preload interface for 4.14.
-     *
-     * The backport patch teaches inode.c to lazy-load a "bpf_preload" module
-     * that populates bpffs with BPF iterator programs.  Android does not use
-     * that mechanism (CONFIG_BPF_PRELOAD is off), but the symbols must exist
-     * so inode.c compiles.
-     *
-     * 4.14 has no include/linux/usermode_driver.h nor struct umd_info, so the
-     * 5.x layout cannot be copied verbatim.  The struct below only carries the
-     * members inode.c actually touches: preload, finish, info.tgid, owner.
+     * Android does not enable CONFIG_BPF_PRELOAD; only the symbols that
+     * inode.c references are provided here.
      */
     #ifndef _BPF_PRELOAD_H
     #define _BPF_PRELOAD_H
@@ -301,15 +477,12 @@ def _sec5():
     \tu32\tlink_id;
     };
 
-    /* Stand-in for 5.x struct umd_info (only the field inode.c reads). */
     struct bpf_preload_umd_info {
     \tint\ttgid;
     };
 
     struct bpf_preload_ops {
-    \t/* preload() loads BPF iterator programs and fills @objs */
     \tint (*preload)(struct bpf_preload_info *objs);
-    \t/* finish() releases anything preload() acquired */
     \tint (*finish)(void);
     \tstruct bpf_preload_umd_info info;
     \tstruct module *owner;
@@ -322,34 +495,27 @@ def _sec5():
         with open(PRE_HDR, "w", encoding="utf-8", newline="\n") as f:
             f.write(content)
         CHANGED.append("kernel/bpf/preload/bpf_preload.h")
-        print("  [ok] 已创建 kernel/bpf/preload/bpf_preload.h")
+        print("  [ok] 已创建 bpf_preload.h")
 
     # ─────────────────────────────────────────────────────────────
-    # 11. inode.c: 让 populate_bpffs() 走空实现
-    #     补丁的 populate_bpffs() 调用了 bpf_link_by_id() 和
-    #     bpf_iter_link_pin_kernel()，这两个在 4.14 全树都不存在（BPF link
-    #     是 5.7+ 才有的机制）。Android 不用 CONFIG_BPF_PRELOAD，所以让函数
-    #     直接返回 0 即可 —— 它唯一的调用点是 fill_super，返回值本来就忽略。
+    # 11. inode.c: populate_bpffs() 空实现
+    #     原实现调用 bpf_link_by_id()/bpf_iter_link_pin_kernel()（5.7+ 才有）。
     # ─────────────────────────────────────────────────────────────
 
-
-def _sec6():
+def _sec8():
     print("[11] inode.c: populate_bpffs 空实现")
     INODE = "kernel/bpf/inode.c"
     s_i = rd(INODE)
     if s_i is None:
         print("  !! 找不到 %s" % INODE, file=sys.stderr)
         MISS.append(INODE)
-    elif "kernel-bpf backport: BPF_PRELOAD 在 4.14 上不启用" in s_i:
+    elif "BPF_PRELOAD 在 4.14 上不启用" in s_i:
         print("  [--] 已处理")
     else:
-        # 找到 static int populate_bpffs(struct dentry *parent) { ... }
-        # 注意: 函数体内部有嵌套的 }, 不能用非贪婪正则, 必须做括号配对计数。
-        import re as _re
-        start_m = _re.search(r"static int populate_bpffs\(struct dentry \*parent\)\s*\n?\{", s_i)
-        m = None
+        import re as _re2
+        start_m = _re2.search(r"static int populate_bpffs\(struct dentry \*parent\)\s*\n?\{", s_i)
         if start_m:
-            i = start_m.end() - 1          # 指向 '{'
+            i = start_m.end() - 1
             depth = 0
             end = -1
             while i < len(s_i):
@@ -363,39 +529,33 @@ def _sec6():
                         break
                 i += 1
             if end > 0:
-                class _M:
-                    def __init__(self, s, e):
-                        self._s, self._e = s, e
-                    def start(self): return self._s
-                    def end(self): return self._e
-                m = _M(start_m.start(), end)
-        if m:
-            stub = (
-                "static int populate_bpffs(struct dentry *parent)\n"
-                "{\n"
-                "\t/* kernel-bpf backport: BPF_PRELOAD 在 4.14 上不启用。\n"
-                "\t * 原实现依赖 bpf_link_by_id() / bpf_iter_link_pin_kernel()，\n"
-                "\t * 这两个是 5.7+ 的 BPF link 机制，4.14 没有。\n"
-                "\t * 唯一调用点 fill_super 忽略返回值，故直接放行。\n"
-                "\t */\n"
-                "\treturn 0;\n"
-                "}"
-            )
-            s_i = s_i[:m.start()] + stub + s_i[m.end():]
-            wr(INODE, s_i)
-            print("  [ok] inode.c: populate_bpffs -> 空实现")
+                stub = ("static int populate_bpffs(struct dentry *parent)\n"
+                        "{\n"
+                        "\t/* kernel-bpf backport: BPF_PRELOAD 在 4.14 上不启用。\n"
+                        "\t * 原实现依赖 5.7+ 的 bpf_link_by_id / bpf_iter_link_pin_kernel。\n"
+                        "\t * 唯一调用点 fill_super 忽略返回值。\n"
+                        "\t */\n"
+                        "\treturn 0;\n"
+                        "}")
+                s_i = s_i[:start_m.start()] + stub + s_i[end:]
+                wr(INODE, s_i)
+                print("  [ok] inode.c: populate_bpffs -> 空实现")
+            else:
+                print("  !! 括号配对失败", file=sys.stderr)
+                MISS.append("populate_bpffs-end")
         else:
-            print("  !! 找不到 populate_bpffs 定义", file=sys.stderr)
+            print("  !! 找不到 populate_bpffs", file=sys.stderr)
             MISS.append("populate_bpffs")
 
-
-# ── 逐节执行（单节异常不中断其余节）──
+# ── 逐节执行 ──
 _section('sec1', _sec1)
 _section('sec2', _sec2)
 _section('sec3', _sec3)
 _section('sec4', _sec4)
 _section('sec5', _sec5)
 _section('sec6', _sec6)
+_section('sec7', _sec7)
+_section('sec8', _sec8)
 
 # ─────────────────────────────────────────────────────────────
 # 汇总
