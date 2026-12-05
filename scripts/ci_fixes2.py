@@ -548,6 +548,24 @@ def _sec8():
             MISS.append("populate_bpffs")
 
 # ── 逐节执行 ──
+
+def _sec9():
+    print("[12] inode.c: .free_inode -> .destroy_inode")
+    s_i = rd("kernel/bpf/inode.c")
+    if s_i is None:
+        print("  !! 找不到 %s" % "kernel/bpf/inode.c", file=sys.stderr)
+        MISS.append("kernel/bpf/inode.c")
+    elif ".destroy_inode\t= bpf_free_inode" in s_i or ".destroy_inode = bpf_free_inode" in s_i:
+        print("  [--] 已是 destroy_inode")
+    elif ".free_inode" in s_i:
+        s_i = s_i.replace(".free_inode\t= bpf_free_inode,", ".destroy_inode\t= bpf_free_inode,")
+        s_i = s_i.replace(".free_inode = bpf_free_inode,", ".destroy_inode = bpf_free_inode,")
+        s_i = s_i.replace(".free_inode\t= bpf_free_inode", ".destroy_inode\t= bpf_free_inode")
+        wr("kernel/bpf/inode.c", s_i)
+        print("  [ok] inode.c: .free_inode -> .destroy_inode")
+    else:
+        print("  [--] 无 free_inode 引用")
+
 _section('sec1', _sec1)
 _section('sec2', _sec2)
 _section('sec3', _sec3)
@@ -556,6 +574,7 @@ _section('sec5', _sec5)
 _section('sec6', _sec6)
 _section('sec7', _sec7)
 _section('sec8', _sec8)
+_section('sec9', _sec9)
 
 # ─────────────────────────────────────────────────────────────
 # 汇总
