@@ -616,7 +616,27 @@ _section('sec6', _sec6)
 _section('sec7', _sec7)
 _section('sec8', _sec8)
 _section('sec9', _sec9)
+
+def _sec11():
+    """arraymap.c: perf_event_read_local 4.14 只有 2 参"""
+    print("[14] arraymap.c: perf_event_read_local 参数")
+    AM = "kernel/bpf/arraymap.c"
+    s_a = rd(AM)
+    if s_a is None:
+        print("  [--] 无 arraymap.c")
+        return
+    old = "perf_event_read_local(event, &value, NULL, NULL)"
+    new = "perf_event_read_local(event, &value)"
+    if old not in s_a:
+        print("  [--] 已处理")
+        return
+    s_a = s_a.replace(old, new)
+    wr(AM, s_a)
+    print("  [ok] arraymap.c: 4 参 -> 2 参")
+
+
 _section('sec10', _sec10)
+_section('sec11', _sec11)
 
 # ─────────────────────────────────────────────────────────────
 # 汇总
