@@ -760,12 +760,18 @@ make O="$OUT" ARCH=arm64 CROSS_COMPILE="$CROSS_COMPILE" \
      CFLAGS_KERNEL="$EXTRA_CFLAGS" \
      CC="$CC" LD="$LD" HOSTCC="$HOSTCC" \
      LLVM_IAS="$LLVM_IAS" LOCALVERSION="$LOCALVERSION" \
-     -k -j"$(nproc)" Image.gz-dtb Image.gz > "$BUILD_LOG" 2>&1 || MAKE_RC=$?
+     -k -j"$(nproc)" Image.gz-dtb Image.gz 2>&1 | tee "$BUILD_LOG" || MAKE_RC=${PIPESTATUS[0]:-1}
 MAKE_RC=${MAKE_RC:-0}
 
 if [ "$MAKE_RC" -ne 0 ]; then
   # 从日志里剥离 ANSI 颜色后提取所有真实编译错误
-  "$SCRIPTS_DIR/strip_and_report.py" "$BUILD_LOG" 2>/dev/null || true
+  log "收集全部编译错误..."
+  if [ -f "$BUILD_LOG" ]; then
+    echo "  (make 日志 $BUILD_LOG, $(wc -l < "$BUILD_LOG" 2>/dev/null || echo 0) 行)"
+    python3 "$SCRIPTS_DIR/strip_and_report.py" "$BUILD_LOG" || warn "汇总脚本失败"
+  else
+    warn "build-make.log 不存在"
+  fi
   die "编译失败 (make rc=$MAKE_RC)"
 fi
 ok "编译成功 (make rc=0)"
