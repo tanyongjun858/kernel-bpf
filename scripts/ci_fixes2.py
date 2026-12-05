@@ -112,27 +112,36 @@ if s:
 #    解法：给 struct tcp_sock 补这个字段。
 # ─────────────────────────────────────────────────────────────
 print("[3] bpf_sock_ops_cb_flags")
-s = rd("include/net/tcp.h")
-if s:
-    if "bpf_sock_ops_cb_flags" in s:
-        # 判断是「使用」还是「定义」：定义形如 "u8 bpf_sock_ops_cb_flags;"
-        if re.search(r"^\s*(u8|__u8|char)\s+bpf_sock_ops_cb_flags\s*;", s, re.M):
-            print("  [--] tcp.h: 字段已定义")
-        else:
-            # 在 struct tcp_sock 的收尾大括号前插入
-            m = re.search(r"(struct tcp_sock \{[^}]*?)(\n\t/\*[^\n]*\*/\s*\n)?\};", s, re.S)
-            if m:
-                insert_at = m.end(1)
-                field = ("\n\t/* kernel-bpf backport (5.x): flags for BPF sock ops callbacks */\n"
-                         "\tu8\t\t\tbpf_sock_ops_cb_flags;\n")
-                s = s[:insert_at] + field + s[insert_at:]
-                wr("include/net/tcp.h", s)
-                print("  [ok] tcp.h: 补 tcp_sock.bpf_sock_ops_cb_flags 字段")
-            else:
-                print("  !! 找不到 struct tcp_sock 定义", file=sys.stderr)
-                MISS.append("tcp_sock-def")
+# ★ struct tcp_sock 定义在 include/linux/tcp.h，不是 include/net/tcp.h
+LTCP = "include/linux/tcp.h"
+s = rd(LTCP)
+if s is None:
+    print("  !! 找不到 %s" % LTCP, file=sys.stderr)
+    MISS.append(LTCP)
+elif re.search(r"^\s*(u8|__u8|char)\s+bpf_sock_ops_cb_flags\s*;", s, re.M):
+    print("  [--] linux/tcp.h: 字段已定义")
+else:
+    # 锚点: struct tcp_sock 的最后两个字段
+    anchor = "\tstruct request_sock *fastopen_rsk;\n\tu32\t*saved_syn;\n};"
+    field = ("\tstruct request_sock *fastopen_rsk;\n"
+             "\tu32\t*saved_syn;\n"
+             "\n\t/* kernel-bpf backport (5.x): flags for BPF sock ops callbacks */\n"
+             "\tu8\t\t\tbpf_sock_ops_cb_flags;\n};")
+    if anchor in s:
+        s = s.replace(anchor, field, 1)
+        wr(LTCP, s)
+        print("  [ok] linux/tcp.h: 补 tcp_sock.bpf_sock_ops_cb_flags 字段")
     else:
-        print("  [--] tcp.h: 无引用")
+        # 退路: 在 tcp_sock 块内最后一个 }; 之前插
+        m = re.search(r"(struct tcp_sock \{.*?)(\n\};)", s, re.S)
+        if m:
+            s = s[:m.end(1)] + ("\n\t/* kernel-bpf backport (5.x): BPF sock ops cb flags */\n"
+                                "\tu8\t\t\tbpf_sock_ops_cb_flags;") + s[m.end(1):]
+            wr(LTCP, s)
+            print("  [ok] linux/tcp.h: 补字段 (退路)")
+        else:
+            print("  !! 找不到 struct tcp_sock 结尾", file=sys.stderr)
+            MISS.append("tcp_sock-end")
 
 # ─────────────────────────────────────────────────────────────
 # 4-7. kernel/bpf/syscall.c 的缺失宏/结构体
@@ -152,7 +161,7 @@ if s:
     if "struct bpf_raw_event_map" in s:
         need_patch = True
     # 4d. EPOLLERR
-    if "EPOLLERR" in s and "#include <linux/eventpoll.h>" not in s:
+    if "EPOLLERR" in s:
         need_patch = True
 
     if need_patch:
@@ -160,7 +169,9 @@ if s:
         marker = "#include <linux/bpf.h>"
         compat = '''
 /* ── kernel-bpf backport: 4.14 缺失的定义 ───────────────────── */
-#include <linux/eventpoll.h>
+/* 注意: 不在这里 include <linux/eventpoll.h> —— syscall.c 此时 struct file
+ * 尚未完整定义, 会报 invalid use of undefined type 'struct file'。
+ * EPOLLERR 改用 POLLERR 等价替换（见下方 EPOLLERR 段）。 */
 
 #ifndef AUDIT_OFF
 # define AUDIT_OFF	0
@@ -174,6 +185,21 @@ if s:
 #endif
 #ifndef PERF_BPF_EVENT_PROG_UNLOAD
 # define PERF_BPF_EVENT_PROG_UNLOAD	2
+#endif
+
+/* EPOLLERR 与 POLLERR 数值相同 (0x8)。syscall.c 这里不能 include
+ * linux/eventpoll.h（struct file 未完整定义），故直接等价定义。 */
+#ifndef EPOLLERR
+# define EPOLLERR	0x00000008
+#endif
+#ifndef EPOLLHUP
+# define EPOLLHUP	0x00000010
+#endif
+#ifndef EPOLLIN
+# define EPOLLIN	0x00000001
+#endif
+#ifndef EPOLLOUT
+# define EPOLLOUT	0x00000004
 #endif
 
 /* 5.x struct bpf_raw_event_map（tracepoint BPF 用）, 4.14 树里没有。
