@@ -1,0 +1,216 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+ci_fixes2.py —— 修复 CI 第一轮的 12 个编译错误
+
+12 个错误归为 6 类，全部是「补丁集带了 5.x 的字段/宏，4.14.186 树里没有」：
+
+1. include/net/inet_hashtables.h:358  skb_steal_sock(1 参) -> 4.14 是 2 参
+2. include/net/tcp.h:692             icsk_rto_min 字段不存在
+3. include/net/tcp.h:2207-2208       tcp_sock.bpf_sock_ops_cb_flags 字段不存在
+4. kernel/bpf/syscall.c              AUDIT_OFF / AUDIT_BPF 未定义
+5. kernel/bpf/syscall.c              PERF_BPF_EVENT_PROG_LOAD/UNLOAD 未定义
+6. kernel/bpf/syscall.c              struct bpf_raw_event_map 未定义
+7. kernel/bpf/syscall.c:680          EPOLLERR 未定义（缺 include）
+
+每项都做幂等处理：已经修过就跳过。
+"""
+import os
+import re
+import sys
+
+K = (sys.argv[1] if len(sys.argv) > 1 else ".").rstrip("/")
+if not os.path.isdir(K):
+    print("!! 不是目录: %s" % K, file=sys.stderr)
+    sys.exit(2)
+
+CHANGED = []
+MISS = []
+
+
+def rd(rel):
+    p = os.path.join(K, rel)
+    if not os.path.isfile(p):
+        return None
+    return open(p, encoding="utf-8", errors="surrogateescape").read()
+
+
+def wr(rel, s):
+    p = os.path.join(K, rel)
+    open(p, "w", encoding="utf-8", errors="surrogateescape").write(s)
+    CHANGED.append(rel)
+    print("  [wr] %s" % rel)
+
+
+def fix(rel, old, new, label, count=1):
+    s = rd(rel)
+    if s is None:
+        print("  !! 找不到 %s" % rel, file=sys.stderr)
+        MISS.append(rel)
+        return False
+    if new in s:
+        print("  [--] %s: %s 已修" % (rel, label))
+        return True
+    if old not in s:
+        print("  !! %s: %s 锚点未命中" % (rel, label), file=sys.stderr)
+        MISS.append("%s:%s" % (rel, label))
+        return False
+    s = s.replace(old, new, count)
+    wr(rel, s)
+    print("  [ok] %s: %s" % (rel, label))
+    return True
+
+
+# ─────────────────────────────────────────────────────────────
+# 1. inet_hashtables.h: skb_steal_sock 2 参
+# ─────────────────────────────────────────────────────────────
+print("[1] skb_steal_sock 参数")
+s = rd("include/net/inet_hashtables.h")
+if s:
+    # 补丁改成了 1 参调用，4.14 需要 bool *refcounted
+    if "skb_steal_sock(skb, refcounted)" in s:
+        print("  [--] 已是 2 参")
+    elif re.search(r"skb_steal_sock\(skb\)", s):
+        # 在函数体内补 bool refcounted 声明
+        def repl(m):
+            return "skb_steal_sock(skb, &refcounted)"
+        s2 = re.sub(r"skb_steal_sock\(skb\)", "skb_steal_sock(skb, &refcounted)", s)
+        # 补声明：找到那句所在的函数开头附近插入
+        if "bool refcounted;" not in s2:
+            # 就近插在调用前一行
+            s2 = re.sub(
+                r"(\n[ \t]*)(struct sock \*sk = skb_steal_sock\(skb, &refcounted\);)",
+                r"\1bool refcounted;\1\2",
+                s2, count=1)
+        wr("include/net/inet_hashtables.h", s2)
+        print("  [ok] inet_hashtables.h: skb_steal_sock -> 2 参")
+    else:
+        print("  [--] 无需处理")
+
+# ─────────────────────────────────────────────────────────────
+# 2. tcp.h: icsk_rto_min -> 用 icsk_rto（4.14 无该字段）
+# ─────────────────────────────────────────────────────────────
+print("[2] icsk_rto_min")
+s = rd("include/net/tcp.h")
+if s:
+    if "icsk_rto_min" in s:
+        # tcp_rto_min() 里用它；4.14 用 icsk_rto 的初值语义
+        s = s.replace(
+            "u32 rto_min = inet_csk(sk)->icsk_rto_min;",
+            "u32 rto_min = inet_csk(sk)->icsk_rto;")
+        # 其它地方若还有引用，统一替换
+        s = s.replace("icsk_rto_min", "icsk_rto")
+        wr("include/net/tcp.h", s)
+        print("  [ok] tcp.h: icsk_rto_min -> icsk_rto")
+    else:
+        print("  [--] tcp.h: 已无 icsk_rto_min")
+
+# ─────────────────────────────────────────────────────────────
+# 3. tcp.h: bpf_sock_ops_cb_flags 字段
+#    补丁在 struct tcp_sock 里加了该字段，但 patch 只改了 .c 用它的地方，
+#    结构体定义可能没进（或进了但被 4.14 的字段布局冲突）。
+#    解法：给 struct tcp_sock 补这个字段。
+# ─────────────────────────────────────────────────────────────
+print("[3] bpf_sock_ops_cb_flags")
+s = rd("include/net/tcp.h")
+if s:
+    if "bpf_sock_ops_cb_flags" in s:
+        # 判断是「使用」还是「定义」：定义形如 "u8 bpf_sock_ops_cb_flags;"
+        if re.search(r"^\s*(u8|__u8|char)\s+bpf_sock_ops_cb_flags\s*;", s, re.M):
+            print("  [--] tcp.h: 字段已定义")
+        else:
+            # 在 struct tcp_sock 的收尾大括号前插入
+            m = re.search(r"(struct tcp_sock \{[^}]*?)(\n\t/\*[^\n]*\*/\s*\n)?\};", s, re.S)
+            if m:
+                insert_at = m.end(1)
+                field = ("\n\t/* kernel-bpf backport (5.x): flags for BPF sock ops callbacks */\n"
+                         "\tu8\t\t\tbpf_sock_ops_cb_flags;\n")
+                s = s[:insert_at] + field + s[insert_at:]
+                wr("include/net/tcp.h", s)
+                print("  [ok] tcp.h: 补 tcp_sock.bpf_sock_ops_cb_flags 字段")
+            else:
+                print("  !! 找不到 struct tcp_sock 定义", file=sys.stderr)
+                MISS.append("tcp_sock-def")
+    else:
+        print("  [--] tcp.h: 无引用")
+
+# ─────────────────────────────────────────────────────────────
+# 4-7. kernel/bpf/syscall.c 的缺失宏/结构体
+# ─────────────────────────────────────────────────────────────
+print("[4-7] syscall.c 缺失定义")
+s = rd("kernel/bpf/syscall.c")
+if s:
+    need_patch = False
+
+    # 4a. AUDIT_OFF / AUDIT_BPF
+    if "AUDIT_OFF" in s and "AUDIT_OFF" not in (rd("include/uapi/linux/audit.h") or ""):
+        need_patch = True
+    # 4b. PERF_BPF_EVENT_*
+    if "PERF_BPF_EVENT_PROG_LOAD" in s:
+        need_patch = True
+    # 4c. bpf_raw_event_map
+    if "struct bpf_raw_event_map" in s:
+        need_patch = True
+    # 4d. EPOLLERR
+    if "EPOLLERR" in s and "#include <linux/eventpoll.h>" not in s:
+        need_patch = True
+
+    if need_patch:
+        # 在文件顶部的 include 区之后插入兼容定义
+        marker = "#include <linux/bpf.h>"
+        compat = '''
+/* ── kernel-bpf backport: 4.14 缺失的定义 ───────────────────── */
+#include <linux/eventpoll.h>
+
+#ifndef AUDIT_OFF
+# define AUDIT_OFF	0
+#endif
+#ifndef AUDIT_BPF
+# define AUDIT_BPF	1337	/* upstream 5.x value range; audit only */
+#endif
+
+#ifndef PERF_BPF_EVENT_PROG_LOAD
+# define PERF_BPF_EVENT_PROG_LOAD	1
+#endif
+#ifndef PERF_BPF_EVENT_PROG_UNLOAD
+# define PERF_BPF_EVENT_PROG_UNLOAD	2
+#endif
+
+/* 5.x struct bpf_raw_event_map（tracepoint BPF 用）, 4.14 树里没有。
+ * 必须第一个成员是 tp: 代码里用 btp->tp->name 取 tracepoint 名字。
+ * struct tracepoint 首成员就是 const char *name, 所以这样布局可用。 */
+struct bpf_raw_event_map {
+	struct tracepoint	*tp;
+	void			*bpf_func;
+	u32			num_args;
+	u32			writable_size;
+} __aligned(32);
+/* ───────────────────────────────────────────────────────────── */
+'''
+        if "kernel-bpf backport: 4.14 缺失的定义" not in s:
+            if marker in s:
+                s = s.replace(marker, marker + compat, 1)
+                print("  [ok] syscall.c: 插入兼容定义块")
+            else:
+                s = compat + s
+                print("  [ok] syscall.c: 兼容定义块前置")
+        else:
+            print("  [--] syscall.c: 兼容块已存在")
+        wr("kernel/bpf/syscall.c", s)
+    else:
+        print("  [--] syscall.c: 无需修改")
+
+# ─────────────────────────────────────────────────────────────
+# 汇总
+# ─────────────────────────────────────────────────────────────
+print()
+print("=== 修改文件: %d ===" % len(set(CHANGED)))
+for f in sorted(set(CHANGED)):
+    print("   %s" % f)
+if MISS:
+    print()
+    print("!! 未命中 %d 项:" % len(MISS), file=sys.stderr)
+    for m in MISS:
+        print("   %s" % m, file=sys.stderr)
+    sys.exit(1)
+print("ci_fixes2: 完成")

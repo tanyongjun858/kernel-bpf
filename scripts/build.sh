@@ -308,6 +308,18 @@ if [ "$ENABLE_BPF" = "yes" ]; then
   else
     die "4.14 兼容修复失败 —— 编译一定过不了"
   fi
+  # ★ 第二轮 4.14 兼容修复（CI 第 1 轮实测的 12 个 error）：
+  #   skb_steal_sock 2 参 / icsk_rto_min / bpf_sock_ops_cb_flags
+  #   AUDIT_BPF / PERF_BPF_EVENT_* / struct bpf_raw_event_map / EPOLLERR
+  if [ -f "$SCRIPTS_DIR/ci_fixes2.py" ]; then
+    log "应用第二轮 4.14 兼容修复 (ci_fixes2.py)"
+    if python3 "$SCRIPTS_DIR/ci_fixes2.py" "$KERNEL_DIR"; then
+      ok "第二轮 4.14 兼容修复完成"
+    else
+      warn "第二轮修复有未命中项（继续，看编译结果）"
+    fi
+  fi
+
   # ★ BTF 接线：把 add_btf.py 移植的 gen_btf 接进 link-vmlinux.sh
   #   A16/A17 的 bpfloader 要 btf_vmlinux，缺了就是无网络/SystemUI 崩溃循环。
   #   必须在 BPF backport 之后做（btf.c 才刚被 patch 进来）。
