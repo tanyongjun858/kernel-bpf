@@ -381,6 +381,16 @@ if [ "$ENABLE_BPF" = "yes" ]; then
     fi
   fi
 
+  # ★ 第九轮：sizeof_field / bpf-netns 去重 / tcp 签名 / 参数个数
+  if [ -f "$SCRIPTS_DIR/ci_fixes9.py" ]; then
+    log "应用第九轮 4.14 兼容修复 (ci_fixes9.py)"
+    if python3 "$SCRIPTS_DIR/ci_fixes9.py" "$KERNEL_DIR"; then
+      ok "第九轮 4.14 兼容修复完成"
+    else
+      warn "第九轮修复有未命中项（继续）"
+    fi
+  fi
+
   # ★ BTF 接线：把 add_btf.py 移植的 gen_btf 接进 link-vmlinux.sh
   #   A16/A17 的 bpfloader 要 btf_vmlinux，缺了就是无网络/SystemUI 崩溃循环。
   #   必须在 BPF backport 之后做（btf.c 才刚被 patch 进来）。
