@@ -391,6 +391,16 @@ if [ "$ENABLE_BPF" = "yes" ]; then
     fi
   fi
 
+  # ★ 第十轮：删 net_namespace.c 重复 enum / bpf_trace 参数 / tcp 签名对齐
+  if [ -f "$SCRIPTS_DIR/ci_fixes10.py" ]; then
+    log "应用第十轮 4.14 兼容修复 (ci_fixes10.py)"
+    if python3 "$SCRIPTS_DIR/ci_fixes10.py" "$KERNEL_DIR"; then
+      ok "第十轮 4.14 兼容修复完成"
+    else
+      warn "第十轮修复有未命中项（继续）"
+    fi
+  fi
+
   # ★ BTF 接线：把 add_btf.py 移植的 gen_btf 接进 link-vmlinux.sh
   #   A16/A17 的 bpfloader 要 btf_vmlinux，缺了就是无网络/SystemUI 崩溃循环。
   #   必须在 BPF backport 之后做（btf.c 才刚被 patch 进来）。
