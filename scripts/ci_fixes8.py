@@ -245,31 +245,33 @@ def _secD():
     MK = "Makefile"
     m = rd(MK)
     if m:
-        # ★ 关键: Makefile:420 用 := 给 KBUILD_CFLAGS 赋值，
-        #   任何插在它之前的 += 都会被覆盖掉（上轮就这么失效的）。
-        #   必须插在 := 赋值块结束之后。
+        # 先清掉之前插错的所有痕迹
         m = m.replace("# kernel-bpf: 允许复合字面量（补丁大量使用 (struct X){...}）\n"
                       "KBUILD_CFLAGS   += -std=gnu11\n\n", "")
         m = m.replace("# kernel-bpf: 允许复合字面量 -(struct X){...}-\n"
                       "KBUILD_CFLAGS   += -std=gnu11", "")
+        m = m.replace("\n\n# kernel-bpf: 补丁大量使用复合字面量 (struct X){...}，\n"
+                      "# 默认 gnu89 不接受，改用 gnu11\n"
+                      "KBUILD_CFLAGS   += -std=gnu11", "")
 
-        if "-std=gnu11" not in m:
-            # 找到 KBUILD_CFLAGS := 那个多行赋值的结束位置（以单独的反斜杠续行结束）
-            mm = re.search(r"KBUILD_CFLAGS\s*:= -Wall[^\n]*(?:\\\n[^\n]*)*", m)
-            if mm:
-                insert_at = mm.end()
-                m = (m[:insert_at]
-                     + "\n\n# kernel-bpf: 补丁大量使用复合字面量 (struct X){...}，\n"
-                       "# 默认 gnu89 不接受，改用 gnu11\n"
-                       "KBUILD_CFLAGS   += -std=gnu11"
-                     + m[insert_at:])
-                wr(MK, m)
-                print("  [ok] Makefile: -std=gnu11 插在 KBUILD_CFLAGS := 块之后")
-            else:
-                MISS.append("Makefile:KBUILD_CFLAGS-block")
+        # ★ 4.14 的 KBUILD_CFLAGS 多行赋值以 "  -std=gnu89" 结尾（第 424 行）。
+        #   最稳妥的做法：直接把那一行的 gnu89 改成 gnu11，不新增行。
+        #   这样绝不会破坏 Makefile 语法（上轮用正则插行，
+        #   结果插到了 recipe 区域，报 'recipe commences before first target'）。
+        # ★ 必须只改 KBUILD_CFLAGS 块里的那个 -std=gnu89。
+        #   Makefile:367 的 HOSTCFLAGS 里也有 -std=（宿主工具链的），
+        #   简单 replace 会误改那一行（上轮就踩了）。
+        mm = re.search(
+            r"(KBUILD_CFLAGS\s*:= -Wall[^\n]*\n(?:[ \t]+[^\n]*\n)*?[ \t]+)-std=gnu89",
+            m)
+        if mm:
+            m = m[:mm.start()] + mm.group(1) + "-std=gnu11" + m[mm.end():]
+            wr(MK, m)
+            print("  [ok] Makefile: KBUILD_CFLAGS 块内 gnu89 -> gnu11")
+        elif re.search(r"KBUILD_CFLAGS\s*:= [^\n]*-std=gnu11", m):
+            print("  [--] KBUILD_CFLAGS 已是 gnu11")
         else:
-            print("  [--] 已有 -std=gnu11")
-
+            MISS.append("Makefile:KBUILD_CFLAGS-std")
 
 # ─────────────────────────────────────────────────────────────
 # E. 剩余的 tcp 签名
