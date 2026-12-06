@@ -240,13 +240,23 @@ def _secD():
         print("  [--] bpf.h 没有定义，跳过")
         return
 
-    # 删除 syscall.c 里任何 struct bpf_raw_event_map 定义
-    m = re.search(r"(?:/\*(?:(?!\*/).)*?\*/\s*)?struct bpf_raw_event_map \{.*?\n\}"
-                  r"(?:\s*__aligned\(\d+\))?\s*;\n", s, re.S)
+    # ★ 只删「struct bpf_raw_event_map { ... };」本身，绝不能跨到别的块。
+    #   上一版用 .*? + re.S，从 bpf_map_types[] 初始化的 '{' 一路吃到它的 '}'，
+    #   把整段 bpf_map_types 数组定义删了 -> bpf_map_types undeclared (283 条)。
+    #   现在限定：块内只允许出现非 '}' 的成员行，且必须以 '};' 结尾。
+    m = re.search(
+        r"struct bpf_raw_event_map\s*\{"
+        r"(?:[^{}]|\{[^{}]*\})*"          # 不允许出现未配对的 '{' 或 '}'
+        r"\}\s*(?:__aligned\(\d+\)\s*)?;\n", s)
     if m:
-        s = s[:m.start()] + "/* kernel-bpf: bpf_raw_event_map 定义在 linux/bpf.h */\n" + s[m.end():]
-        wr(SC, s)
-        print("  [ok] syscall.c: 删除 bpf_raw_event_map 定义")
+        # 再确认这段确实是定义（包含 .tp / bpf_func 之类），不是别的块
+        seg = m.group(0)
+        if "tp" in seg or "bpf_func" in seg or "num_args" in seg:
+            s = s[:m.start()] + "/* kernel-bpf: bpf_raw_event_map 定义在 linux/bpf.h */\n" + s[m.end():]
+            wr(SC, s)
+            print("  [ok] syscall.c: 删除 bpf_raw_event_map 定义")
+        else:
+            print("  [!!] 匹配到的块不像 bpf_raw_event_map，跳过")
     else:
         print("  [--] 未找到定义")
 
